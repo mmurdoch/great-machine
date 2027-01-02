@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use fake_github::{TOKEN, World, now};
 use great_machine::engine::{Config, Credentials, Engine};
+use great_machine::metrics::{AVAILABLE, ChangeKind, IN_PROGRESS, NEEDS_HUMAN};
 use great_machine::store::Labels;
 use great_machine::{Clock, store, web};
 use serde_json::{Value, json};
@@ -129,13 +130,13 @@ fn blocking<'a>(view: &'a Value, title: &str) -> &'a Value {
         .unwrap()["blocking"]
 }
 
-fn totals(view: &Value) -> [Value; 5] {
-    ["opened", "closed", "reopened", "backlog", "attention"]
+fn totals(view: &Value) -> [Value; 4] {
+    ["attention", "closed", "inProgress", "available"]
         .map(|name| view["summary"][name]["value"].clone())
 }
 
-fn changes(view: &Value) -> [Value; 2] {
-    ["backlog", "attention"].map(|name| view["summary"][name]["change"].clone())
+fn changes(view: &Value) -> [Value; 3] {
+    ["attention", "inProgress", "available"].map(|name| view["summary"][name]["change"].clone())
 }
 
 /// Two repositories with one issue each needing a person.
@@ -167,24 +168,27 @@ async fn reports_expected_counts_rates_and_signed_changes_for_each_period() {
     world.close(a, pull, at - DAY);
     let answered = world.open(a, "Answered", &[LABEL], at - 45 * DAY);
     world.close(a, answered, at - DAY);
-    world.open(b, "Older issue", &[], at - 31 * DAY);
+    let older = world.open(b, "Older issue", &["ready"], at - 31 * DAY);
+    world.unlabel(b, older, "ready", at - 10 * DAY);
+    world.label(b, older, "In Progress", at - 10 * DAY);
+    world.open(b, "Up for grabs", &["ready"], at - 2 * DAY);
 
     let harness = Harness::select(world, Config::default(), &[a, b]).await;
     harness.sync().await;
 
     let view = harness.view(30);
-    assert_eq!(totals(&view), [2, 2, 1, 3, 2].map(Value::from));
-    assert_eq!(changes(&view), [1, 1].map(Value::from));
+    assert_eq!(totals(&view), [2, 2, 1, 1].map(Value::from));
+    assert_eq!(changes(&view), [1, 1, 0].map(Value::from));
     assert_eq!(view["summary"]["closed"]["perDay"], 2.0 / 30.0);
     assert_eq!(view["summary"]["closed"]["complete"], true);
 
     let view = harness.view(7);
-    assert_eq!(totals(&view), [1, 2, 1, 3, 2].map(Value::from));
-    assert_eq!(changes(&view), [0, 0].map(Value::from));
+    assert_eq!(totals(&view), [2, 2, 1, 1].map(Value::from));
+    assert_eq!(changes(&view), [0, 0, 1].map(Value::from));
 
     let view = harness.view(90);
-    assert_eq!(totals(&view), [5, 3, 1, 3, 2].map(Value::from));
-    assert_eq!(changes(&view), [3, 2].map(Value::from));
+    assert_eq!(totals(&view), [2, 3, 1, 1].map(Value::from));
+    assert_eq!(changes(&view), [2, 1, 1].map(Value::from));
 
     assert_eq!(
         titles(&view),
@@ -200,9 +204,9 @@ async fn the_viewers_local_start_decides_what_is_inside_the_period() {
     let mut world = World::default();
     let midnight = (now() - 6 * DAY) / 1000 * 1000;
     world.repository("acme/a", false);
-    let before = world.open("acme/a", "Before", &[], midnight - DAY);
+    let before = world.open("acme/a", "Before", &["ready"], midnight - DAY);
     world.close("acme/a", before, midnight - 1000);
-    let on = world.open("acme/a", "On the boundary", &[], midnight - DAY);
+    let on = world.open("acme/a", "On the boundary", &["ready"], midnight - DAY);
     world.close("acme/a", on, midnight);
 
     let harness = Harness::select(world, Config::default(), &["acme/a"]).await;
@@ -210,7 +214,7 @@ async fn the_viewers_local_start_decides_what_is_inside_the_period() {
 
     let view = harness.view_from(7, midnight);
     assert_eq!(view["summary"]["closed"]["value"], 1);
-    assert_eq!(view["summary"]["backlog"]["change"], -1);
+    assert_eq!(view["summary"]["available"]["change"], -1);
     assert!(harness.engine.dashboard(7, midnight - 10 * DAY).is_err());
     assert!(harness.engine.dashboard(14, midnight).is_err());
 }
@@ -233,17 +237,17 @@ async fn loading_and_partial_history_are_unknown_rather_than_zero() {
 
     let view = harness.view(30);
     assert_eq!(status(&view, "acme/a"), "loading");
-    assert_eq!(totals(&view), [(); 5].map(|()| Value::Null));
-    assert_eq!(changes(&view), [Value::Null, Value::Null]);
+    assert_eq!(totals(&view), [(); 4].map(|()| Value::Null));
+    assert_eq!(changes(&view), [(); 3].map(|()| Value::Null));
 
     harness.sync().await;
     let view = harness.view(30);
     assert_eq!(status(&view, "acme/a"), "ok");
     assert_eq!(view["repositories"][0]["historyComplete"], false);
-    assert_eq!(view["summary"]["backlog"]["value"], 1);
+    assert_eq!(view["summary"]["attention"]["value"], 1);
     assert_eq!(view["summary"]["closed"]["value"], Value::Null);
     assert_eq!(view["summary"]["closed"]["complete"], false);
-    assert_eq!(changes(&view), [Value::Null, Value::Null]);
+    assert_eq!(changes(&view), [(); 3].map(|()| Value::Null));
     assert_eq!(
         view["summary"]["attention"]["changeNote"],
         "history is still loading"
@@ -252,7 +256,7 @@ async fn loading_and_partial_history_are_unknown_rather_than_zero() {
     harness.sync().await;
     let view = harness.view(30);
     assert_eq!(view["repositories"][0]["historyComplete"], true);
-    assert_eq!(changes(&view), [0, 0].map(Value::from));
+    assert_eq!(changes(&view), [0, 0, 0].map(Value::from));
     assert_eq!(view["summary"]["closed"]["value"], 0);
     assert_eq!(view["summary"]["closed"]["complete"], true);
 }
@@ -267,13 +271,13 @@ async fn an_issue_removed_before_first_use_leaves_baselines_unavailable() {
     harness.sync().await;
 
     let view = harness.view(7);
-    assert_eq!(view["summary"]["backlog"]["value"], 2);
-    assert_eq!(changes(&view), [Value::Null, Value::Null]);
+    assert_eq!(view["summary"]["attention"]["value"], 1);
+    assert_eq!(changes(&view), [(); 3].map(|()| Value::Null));
     assert_eq!(
-        view["summary"]["backlog"]["changeNote"],
+        view["summary"]["attention"]["changeNote"],
         "history is incomplete"
     );
-    assert_eq!(view["summary"]["opened"]["complete"], false);
+    assert_eq!(view["summary"]["closed"]["complete"], false);
 }
 
 #[tokio::test]
@@ -302,10 +306,8 @@ async fn follows_label_and_state_changes_and_keeps_evidence_of_deleted_issues() 
     harness.reconcile().await;
     let view = harness.view(7);
     assert!(titles(&view).is_empty());
-    assert_eq!(view["summary"]["backlog"]["value"], 1);
     // Both carried the label when the period started, including the one since deleted.
     assert_eq!(view["summary"]["attention"]["change"], -2);
-    assert_eq!(view["summary"]["backlog"]["change"], -1);
     assert_eq!(view["summary"]["closed"]["complete"], false);
 }
 
@@ -321,7 +323,8 @@ async fn a_changed_attention_label_replaces_the_previous_labels_issues_and_histo
     let harness = Harness::select(world, Config::default(), &["acme/a"]).await;
     harness.sync().await;
     assert_eq!(titles(&harness.view(7)), ["Previous"]);
-    assert_eq!(changes(&harness.view(7)), [1, 0].map(Value::from));
+    let attention_change = || harness.view(7)["summary"]["attention"]["change"].clone();
+    assert_eq!(attention_change(), 0);
 
     let labels = |needs_human: &str| Labels {
         needs_human: needs_human.to_owned(),
@@ -337,33 +340,46 @@ async fn a_changed_attention_label_replaces_the_previous_labels_issues_and_histo
     let view = harness.view(7);
     assert_eq!(titles(&view), ["First", "Second"]);
     assert_eq!(view["attention"][0]["reason"], "triage");
-    assert_eq!(changes(&view), [1, 1].map(Value::from));
+    assert_eq!(attention_change(), 1);
 
     // Whether an issue that is gone carried the next label can no longer be established.
     harness.world().delete("acme/a", deleted);
     harness.reconcile().await;
-    assert_eq!(changes(&harness.view(7)), [0, 1].map(Value::from));
+    assert_eq!(attention_change(), 1);
     harness.engine.set_labels(&labels(LABEL)).unwrap();
     harness.sync().await;
-    let view = harness.view(7);
-    assert_eq!(titles(&view), ["Previous"]);
-    assert_eq!(changes(&view), [Value::from(0), Value::Null]);
+    assert_eq!(titles(&harness.view(7)), ["Previous"]);
+    assert_eq!(attention_change(), Value::Null);
 }
 
 #[tokio::test]
-async fn labels_persist_and_other_labels_change_without_reloading() {
-    let harness = Harness::select(pair(), Config::default(), &["acme/public"]).await;
+async fn a_changed_label_reloads_and_keeps_the_other_states_evidence() {
+    let mut world = World::default();
+    let at = now();
+    world.repository("acme/a", false);
+    world.open("acme/a", "Doing", &["doing"], at - 20 * DAY);
+    let deleted = world.open("acme/a", "Deleted", &[LABEL, "ready"], at - 20 * DAY);
+    let harness = Harness::select(world, Config::default(), &["acme/a"]).await;
     harness.sync().await;
+    harness.world().delete("acme/a", deleted);
+    harness.reconcile().await;
+    assert_eq!(changes(&harness.view(7)), [-1, 0, -1].map(Value::from));
+
     let labels = Labels {
-        in_progress: "doing".to_owned(),
-        available: "up next".to_owned(),
+        in_progress: "Doing".to_owned(),
         ..Labels::default()
     };
     harness.engine.set_labels(&labels).unwrap();
+    assert_eq!(status(&harness.view(7), "acme/a"), "loading");
 
+    harness.sync().await;
     let view = harness.view(7);
-    assert_eq!(status(&view, "acme/public"), "ok");
-    let expected = json!({"needsHuman": LABEL, "inProgress": "doing", "available": "up next"});
+    assert_eq!(view["summary"]["inProgress"]["value"], 1);
+    assert_eq!(
+        changes(&view),
+        [Value::from(-1), Value::Null, Value::from(-1)]
+    );
+    let expected = json!({"needsHuman": LABEL, "inProgress": "Doing", "available": "ready"});
     assert_eq!(view["labels"], expected);
     let reopened = store::open(&harness.directory.0.join("test.db")).unwrap();
     assert_eq!(json!(store::labels(&reopened).unwrap()), expected);
@@ -380,7 +396,7 @@ fn a_database_from_before_labels_were_configurable_discards_the_fixed_labels_his
     database
         .execute_batch(
             "DROP TABLE labels;
-             INSERT INTO events VALUES (1, 1, 1, 'labeled', 5), (1, 2, 1, 'closed', 6);",
+             INSERT INTO events VALUES (1, 1, 1, 'labeled', 5, 1), (1, 2, 1, 'closed', 6, 0);",
         )
         .unwrap();
     drop(database);
@@ -394,28 +410,60 @@ fn a_database_from_before_labels_were_configurable_discards_the_fixed_labels_his
     assert_eq!(kinds, "closed");
 }
 
+#[test]
+fn a_database_from_before_every_state_was_counted_keeps_only_attention_evidence() {
+    let directory = Directory(
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("states-{}", std::process::id())),
+    );
+    std::fs::create_dir_all(&directory.0).unwrap();
+    let path = directory.0.join("test.db");
+    let database = store::open(&path).unwrap();
+    database
+        .execute_batch(
+            "ALTER TABLE issues RENAME COLUMN labelled TO attention;
+             ALTER TABLE events DROP COLUMN labelled;
+             INSERT INTO issues
+             VALUES (1, 1, 'I_1', 'Gone', 'url', 1, 1, 0, 5, 9, NULL, 0, 0);
+             INSERT INTO events VALUES (1, 1, 1, 'labeled', 5);",
+        )
+        .unwrap();
+    drop(database);
+
+    let database = store::open(&path).unwrap();
+    let issue = store::record(&database, 1).unwrap().issues.remove(0);
+    // Labelled without history, the other states have no baseline.
+    assert_eq!(issue.labelled, NEEDS_HUMAN | IN_PROGRESS | AVAILABLE);
+    assert_eq!(issue.changes.len(), 1);
+    assert_eq!(issue.changes[0].kind, ChangeKind::Labeled(NEEDS_HUMAN));
+}
+
 #[tokio::test]
 async fn compares_a_long_issue_list_a_page_at_a_time_while_staying_current() {
     let mut world = World::default();
     let at = now();
     world.repository("acme/a", false);
     for index in 0..250 {
-        world.open("acme/a", &format!("Issue {index}"), &[], at - 20 * DAY);
+        world.open(
+            "acme/a",
+            &format!("Issue {index}"),
+            &["ready"],
+            at - 20 * DAY,
+        );
     }
     let harness = Harness::select(world, Config::default(), &["acme/a"]).await;
     harness.sync().await;
-    let backlog = || harness.view(7)["summary"]["backlog"]["value"].clone();
-    assert_eq!(backlog(), 250);
+    let available = || harness.view(7)["summary"]["available"]["value"].clone();
+    assert_eq!(available(), 250);
 
     // Deleted from the last of three pages.
     harness.world().delete("acme/a", 240);
     harness.reconcile().await;
-    assert_eq!(backlog(), 250);
+    assert_eq!(available(), 250);
     harness.world().close("acme/a", 1, now());
     harness.sync().await;
-    assert_eq!(backlog(), 249, "changes show during the comparison");
+    assert_eq!(available(), 249, "changes show during the comparison");
     harness.sync().await;
-    assert_eq!(backlog(), 248);
+    assert_eq!(available(), 248);
 }
 
 #[tokio::test]
@@ -434,8 +482,6 @@ async fn a_transferred_issue_is_counted_once() {
     let view = harness.view(7);
     assert_eq!(view["summary"]["attention"]["value"], 3);
     assert_eq!(view["summary"]["attention"]["change"], 2);
-    assert_eq!(view["summary"]["backlog"]["change"], 2);
-    assert_eq!(view["summary"]["opened"]["value"], 2);
     assert_eq!(titles(&view).iter().filter(|t| **t == "Moving").count(), 1);
 }
 
@@ -443,15 +489,15 @@ async fn a_transferred_issue_is_counted_once() {
 async fn hides_and_excludes_a_repository_while_access_is_denied() {
     let harness = Harness::select(pair(), Config::default(), &["acme/public", "acme/secret"]).await;
     harness.sync().await;
-    assert_eq!(harness.view(7)["summary"]["backlog"]["value"], 2);
+    assert_eq!(harness.view(7)["summary"]["attention"]["value"], 2);
 
     harness.world().denied.insert("acme/secret".into());
     harness.sync().await;
     let view = harness.view(7);
     assert_eq!(status(&view, "acme/secret"), "denied");
     assert_eq!(view["summary"]["excluded"], json!(["acme/secret"]));
-    assert_eq!(view["summary"]["backlog"]["value"], 1);
-    assert_eq!(view["summary"]["backlog"]["complete"], false);
+    assert_eq!(view["summary"]["attention"]["value"], 1);
+    assert_eq!(view["summary"]["attention"]["complete"], false);
     assert_eq!(titles(&view), ["Public question"]);
     assert!(!view.to_string().contains("Private question"));
 
@@ -459,8 +505,8 @@ async fn hides_and_excludes_a_repository_while_access_is_denied() {
     harness.sync().await;
     let view = harness.view(7);
     assert_eq!(status(&view, "acme/secret"), "ok");
-    assert_eq!(view["summary"]["backlog"]["value"], 2);
-    assert_eq!(view["summary"]["backlog"]["complete"], true);
+    assert_eq!(view["summary"]["attention"]["value"], 2);
+    assert_eq!(view["summary"]["attention"]["complete"], true);
 }
 
 #[tokio::test]
@@ -480,7 +526,7 @@ async fn hides_data_when_access_cannot_be_confirmed_or_confirmation_expires() {
     let view = harness.view(7);
     assert_eq!(status(&view, "acme/public"), "unconfirmed");
     assert!(titles(&view).is_empty());
-    assert_eq!(totals(&view), [(); 5].map(|()| Value::Null));
+    assert_eq!(totals(&view), [(); 4].map(|()| Value::Null));
 }
 
 #[tokio::test]
@@ -499,9 +545,9 @@ async fn shows_last_known_data_as_stale_after_a_failed_update_and_recovers() {
     assert_eq!(view["summary"]["stale"], true);
     assert_eq!(view["attention"][0]["stale"], true);
     assert_eq!(view["repositories"][0]["lastSuccessAt"], first);
-    assert_eq!(view["summary"]["backlog"]["value"], 1);
-    assert_eq!(view["summary"]["backlog"]["complete"], true);
-    assert_eq!(view["summary"]["backlog"]["change"], 1);
+    assert_eq!(view["summary"]["attention"]["value"], 1);
+    assert_eq!(view["summary"]["attention"]["complete"], true);
+    assert_eq!(view["summary"]["attention"]["change"], 1);
 
     harness.world().failing.clear();
     harness.sync().await;

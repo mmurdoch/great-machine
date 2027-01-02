@@ -12,7 +12,7 @@ import { startServer } from "./controlled-server.ts";
 const LABEL = "needs human";
 const REPOSITORIES = 5;
 const ISSUES = 100;
-const KINDS = ["open", "close", "reopen", "unlabel", "label", "open unlabelled", "close"] as const;
+const KINDS = ["open", "close", "reopen", "unlabel", "label", "open in progress", "close"] as const;
 const LIMIT_MS = 60_000;
 const RETRY_AFTER_S = 45;
 
@@ -39,7 +39,7 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 1920, height: 108
 
 const snapshot = (page: Page) =>
   page.evaluate(() => ({
-    backlog: document.querySelector("#metric-backlog .value")!.textContent!,
+    inProgress: document.querySelector("#metric-inProgress .value")!.textContent!,
     status: document.querySelector("#status")!.textContent!,
     listed: document.querySelectorAll("#attention li").length,
   }));
@@ -48,7 +48,7 @@ const snapshot = (page: Page) =>
 for (const page of pages) {
   await page.waitForFunction(
     () =>
-      document.querySelector("#metric-backlog .value")!.textContent !== "—" &&
+      document.querySelector("#metric-inProgress .value")!.textContent !== "—" &&
       document.querySelector<HTMLElement>("#status")!.hidden &&
       !document.querySelector("#metric-attention .detail")!.textContent!.startsWith("Change unknown"),
     undefined,
@@ -60,15 +60,15 @@ const initial = await snapshot(pages[0]!);
 interface Expectation {
   title?: string;
   present?: boolean;
-  backlog?: string;
+  inProgress?: string;
 }
 
 async function observe(page: Page, expected: Expectation, since: number): Promise<number | null> {
   try {
     await page.waitForFunction(
-      ({ title, present, backlog }: Expectation) => {
-        if (backlog !== undefined) {
-          return document.querySelector("#metric-backlog .value")!.textContent === backlog;
+      ({ title, present, inProgress }: Expectation) => {
+        if (inProgress !== undefined) {
+          return document.querySelector("#metric-inProgress .value")!.textContent === inProgress;
         }
         const titles = [...document.querySelectorAll("#attention .issue-title")];
         return titles.some((element) => element.textContent === title) === present;
@@ -99,19 +99,19 @@ for (const [step, kind] of KINDS.entries()) {
     const title = `Measured question ${index}`;
     // Spread injections across the polling cycle.
     await sleep(Math.random() * 5000);
-    const backlog = Number((await snapshot(pages[0]!)).backlog);
+    const inProgress = Number((await snapshot(pages[0]!)).inProgress);
     const expected: Expectation =
-      kind === "open unlabelled"
-        ? { backlog: String(backlog + 1) }
+      kind === "open in progress"
+        ? { inProgress: String(inProgress + 1) }
         : { title, present: ["open", "reopen", "label"].includes(kind) };
 
     const since = Date.now();
     const reply = await server.control({
-      action: kind === "open unlabelled" ? "open" : kind,
+      action: kind === "open in progress" ? "open" : kind,
       repository,
       number: numbers.get(repository),
       title: kind === "open" ? title : `Measured other ${index}-${step}`,
-      labels: kind === "open" ? [LABEL] : [],
+      labels: kind === "open" ? [LABEL] : kind === "open in progress" ? ["in progress"] : [],
       label: LABEL,
     });
     if (kind === "open") numbers.set(repository, reply["number"]!);
@@ -144,7 +144,7 @@ while (Date.now() - limited < 180_000 && timeline.some((entry) => entry.recovere
     const at = Date.now() - limited;
     if (now.status !== "") entry.warned ??= at;
     if (now.status.includes("Stale")) entry.stale ??= at;
-    if (now.backlog === "—" && now.listed === 0) entry.hidden ??= at;
+    if (now.inProgress === "—" && now.listed === 0) entry.hidden ??= at;
     if (entry.hidden !== null && now.status === "" && now.listed > 0) entry.recovered ??= at;
   }
   await sleep(250);
@@ -198,7 +198,7 @@ propagation. The 10-second display figure is a target, not a release gate.
 
 Two browser sessions (1280 x 720 and 1920 x 1080), ${REPOSITORIES} selected repositories with ${ISSUES} issues
 each, and ${results.length} injected changes spread evenly across the repositories. Change kinds:
-${[...new Set(KINDS)].join(", ")}. Initial open backlog ${initial.backlog}; ${initial.listed} issues listed.
+${[...new Set(KINDS)].join(", ")}. Initially in progress: ${initial.inProgress}; ${initial.listed} issues listed.
 Each injection was delayed by a random 0–5 s.
 
 ## Time from change to display

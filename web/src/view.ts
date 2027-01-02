@@ -18,7 +18,7 @@ export interface Capsule {
   changeNote?: string | null;
 }
 
-export type CapsuleName = "opened" | "closed" | "reopened" | "backlog" | "attention";
+export type CapsuleName = "attention" | "closed" | "inProgress" | "available";
 
 export interface Blocker {
   repository: string;

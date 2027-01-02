@@ -2,12 +2,19 @@
 
 use std::collections::{BTreeSet, HashSet};
 
+/// A set of the states that labels denote, one bit each.
+pub type States = u8;
+pub const NEEDS_HUMAN: States = 1;
+pub const IN_PROGRESS: States = 2;
+pub const AVAILABLE: States = 4;
+
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum ChangeKind {
     Closed,
     Reopened,
-    Labeled,
-    Unlabeled,
+    /// Carries the states that the added label denotes.
+    Labeled(States),
+    Unlabeled(States),
     Transferred,
 }
 
@@ -23,13 +30,13 @@ pub struct IssueRecord {
     pub node_id: String,
     pub created_at: i64,
     pub open: bool,
-    pub attention: bool,
+    pub labelled: States,
     /// Latest time the issue was observed in this repository.
     pub last_seen_at: i64,
     /// When the issue was found to have been deleted or transferred away.
     pub gone_at: Option<i64>,
     pub moved_to: Option<String>,
-    /// Chronological. Label changes are only those of the attention label.
+    /// Chronological. Label changes are only those of labels that denote a state.
     pub changes: Vec<Change>,
 }
 
@@ -41,19 +48,22 @@ pub struct RepositoryRecord {
     pub history_complete: bool,
 }
 
+/// The open issues in one state.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Level {
+    pub count: u64,
+    /// Count immediately before the period started; `None` when it cannot be established.
+    pub baseline: Option<u64>,
+}
+
 #[derive(Debug, Default, PartialEq)]
 pub struct Totals {
-    pub opened: u64,
     pub closed: u64,
-    pub reopened: u64,
-    pub backlog: u64,
-    pub attention: u64,
-    pub opened_complete: bool,
-    pub events_complete: bool,
+    pub needs_human: Level,
+    pub in_progress: Level,
+    pub available: Level,
+    pub closed_complete: bool,
     pub current_complete: bool,
-    /// Count immediately before the period started; `None` when it cannot be established.
-    pub backlog_baseline: Option<u64>,
-    pub attention_baseline: Option<u64>,
 }
 
 impl RepositoryRecord {
@@ -79,17 +89,14 @@ impl IssueRecord {
         &self,
         start: i64,
         initial: bool,
-        on: ChangeKind,
-        off: ChangeKind,
+        effect: impl Fn(ChangeKind) -> Option<bool>,
         current: bool,
     ) -> Option<bool> {
         let mut value = initial;
         let mut before = initial;
         for change in &self.changes {
-            let next = match change.kind {
-                kind if kind == on => true,
-                kind if kind == off => false,
-                _ => continue,
+            let Some(next) = effect(change.kind) else {
+                continue;
             };
             if next == value {
                 return None;
@@ -103,23 +110,21 @@ impl IssueRecord {
     }
 
     fn open_before(&self, start: i64) -> Option<bool> {
-        self.value_before(
-            start,
-            true,
-            ChangeKind::Reopened,
-            ChangeKind::Closed,
-            self.open,
-        )
+        let effect = |kind| match kind {
+            ChangeKind::Reopened => Some(true),
+            ChangeKind::Closed => Some(false),
+            _ => None,
+        };
+        self.value_before(start, true, effect, self.open)
     }
 
-    fn labelled_before(&self, start: i64) -> Option<bool> {
-        self.value_before(
-            start,
-            false,
-            ChangeKind::Labeled,
-            ChangeKind::Unlabeled,
-            self.attention,
-        )
+    fn labelled_before(&self, start: i64, state: States) -> Option<bool> {
+        let effect = |kind| match kind {
+            ChangeKind::Labeled(states) if states & state != 0 => Some(true),
+            ChangeKind::Unlabeled(states) if states & state != 0 => Some(false),
+            _ => None,
+        };
+        self.value_before(start, false, effect, self.labelled & state != 0)
     }
 
     fn transferred_in(&self, when: impl Fn(i64) -> bool) -> bool {
@@ -155,23 +160,24 @@ pub fn evaluate(repositories: &[RepositoryRecord], start: i64) -> Totals {
 
     let mut totals = Totals {
         current_complete: inventory,
-        opened_complete: inventory && gapless,
         ..Totals::default()
     };
     let mut unobserved_removal = false;
-    let mut backlog_baseline = Some(0);
-    let mut attention_baseline = Some(0);
-    let mut events = HashSet::new();
+    const STATES: [States; 3] = [NEEDS_HUMAN, IN_PROGRESS, AVAILABLE];
+    let mut levels = STATES.map(|_| Level {
+        count: 0,
+        baseline: Some(0),
+    });
+    let mut closures = HashSet::new();
 
     for issue in issues() {
         let identity = issue.moved_to.as_deref().unwrap_or(&issue.node_id);
         for change in &issue.changes {
-            if change.at >= start && events.insert((identity, change.kind, change.at)) {
-                match change.kind {
-                    ChangeKind::Closed => totals.closed += 1,
-                    ChangeKind::Reopened => totals.reopened += 1,
-                    _ => {}
-                }
+            if change.kind == ChangeKind::Closed
+                && change.at >= start
+                && closures.insert((identity, change.at))
+            {
+                totals.closed += 1;
             }
         }
 
@@ -180,12 +186,12 @@ pub fn evaluate(repositories: &[RepositoryRecord], start: i64) -> Totals {
             .as_deref()
             .is_some_and(|destination| present.contains(destination));
         if !moved_within {
-            totals.opened += u64::from(issue.created_at >= start);
             unobserved_removal |= issue.gone_at.is_some_and(|at| at >= start);
         }
         if issue.gone_at.is_none() && issue.open {
-            totals.backlog += 1;
-            totals.attention += u64::from(issue.attention);
+            for (level, state) in levels.iter_mut().zip(STATES) {
+                level.count += u64::from(issue.labelled & state != 0);
+            }
         }
 
         let absent_at_start = issue.created_at >= start
@@ -199,32 +205,29 @@ pub fn evaluate(repositories: &[RepositoryRecord], start: i64) -> Totals {
         if absent_at_start {
             continue;
         }
-        if issue.gone_at.is_some() && issue.last_seen_at < start {
-            backlog_baseline = None;
-            attention_baseline = None;
-            continue;
-        }
-        match issue.open_before(start) {
-            None => {
-                backlog_baseline = None;
-                attention_baseline = None;
-            }
+        let observed_through_start = issue.gone_at.is_none() || issue.last_seen_at >= start;
+        match observed_through_start
+            .then(|| issue.open_before(start))
+            .flatten()
+        {
+            None => levels.iter_mut().for_each(|level| level.baseline = None),
             Some(false) => {}
             Some(true) => {
-                backlog_baseline = backlog_baseline.map(|count| count + 1);
-                attention_baseline = match issue.labelled_before(start) {
-                    None => None,
-                    Some(labelled) => attention_baseline.map(|count| count + u64::from(labelled)),
-                };
+                for (level, state) in levels.iter_mut().zip(STATES) {
+                    level.baseline = level
+                        .baseline
+                        .zip(issue.labelled_before(start, state))
+                        .map(|(count, labelled)| count + u64::from(labelled));
+                }
             }
         }
     }
 
-    totals.events_complete = inventory && history && gapless && !unobserved_removal;
-    if inventory && history && gapless {
-        totals.backlog_baseline = backlog_baseline;
-        totals.attention_baseline = attention_baseline;
+    totals.closed_complete = inventory && history && gapless && !unobserved_removal;
+    if !(inventory && history && gapless) {
+        levels.iter_mut().for_each(|level| level.baseline = None);
     }
+    [totals.needs_human, totals.in_progress, totals.available] = levels;
     totals
 }
 
@@ -235,15 +238,17 @@ mod tests {
 
     const START: i64 = 100;
 
+    const LABEL: ChangeKind = Labeled(NEEDS_HUMAN);
+
     fn issue(number: u64, created_at: i64, changes: &[(i64, ChangeKind)]) -> IssueRecord {
         let mut open = true;
-        let mut attention = false;
+        let mut labelled = 0;
         for (_, kind) in changes {
             match kind {
                 Closed => open = false,
                 Reopened => open = true,
-                Labeled => attention = true,
-                Unlabeled => attention = false,
+                Labeled(states) => labelled |= states,
+                Unlabeled(states) => labelled &= !states,
                 Transferred => {}
             }
         }
@@ -252,7 +257,7 @@ mod tests {
             node_id: format!("I{number}"),
             created_at,
             open,
-            attention,
+            labelled,
             last_seen_at: 1_000,
             changes: changes
                 .iter()
@@ -260,6 +265,10 @@ mod tests {
                 .collect(),
             ..IssueRecord::default()
         }
+    }
+
+    fn level(count: u64, baseline: Option<u64>) -> Level {
+        Level { count, baseline }
     }
 
     fn repository(issues: Vec<IssueRecord>) -> RepositoryRecord {
@@ -275,60 +284,82 @@ mod tests {
     fn counts_every_transition_and_treats_the_boundary_as_inside_the_period() {
         let totals = evaluate(
             &[repository(vec![
-                issue(1, 99, &[(99, Labeled), (START, Closed)]),
+                issue(1, 99, &[(99, LABEL), (START, Closed)]),
                 issue(2, START, &[(110, Closed), (120, Reopened), (130, Closed)]),
             ])],
             START,
         );
-        assert_eq!((totals.opened, totals.closed, totals.reopened), (1, 3, 1));
-        assert_eq!((totals.backlog, totals.backlog_baseline), (0, Some(1)));
-        assert_eq!((totals.attention, totals.attention_baseline), (0, Some(1)));
-        assert!(totals.events_complete);
+        assert_eq!(totals.closed, 3);
+        assert_eq!(totals.needs_human, level(0, Some(1)));
+        assert!(totals.closed_complete);
     }
 
     #[test]
-    fn history_that_disagrees_with_the_current_label_gives_no_attention_baseline() {
+    fn each_state_is_counted_from_its_own_label() {
+        let totals = evaluate(
+            &[repository(vec![
+                issue(
+                    1,
+                    10,
+                    &[
+                        (20, Labeled(AVAILABLE)),
+                        (110, Unlabeled(AVAILABLE)),
+                        (110, Labeled(IN_PROGRESS)),
+                    ],
+                ),
+                issue(2, 10, &[(20, Labeled(IN_PROGRESS | NEEDS_HUMAN))]),
+                issue(3, 10, &[(20, Labeled(AVAILABLE)), (30, Closed)]),
+            ])],
+            START,
+        );
+        assert_eq!(totals.available, level(0, Some(1)));
+        assert_eq!(totals.in_progress, level(2, Some(1)));
+        assert_eq!(totals.needs_human, level(1, Some(1)));
+    }
+
+    #[test]
+    fn history_that_disagrees_with_a_current_label_gives_no_baseline_for_that_state() {
         let mut renamed = issue(1, 10, &[]);
-        renamed.attention = true;
+        renamed.labelled = NEEDS_HUMAN;
         let totals = evaluate(&[repository(vec![renamed])], START);
-        assert_eq!(totals.attention, 1);
-        assert_eq!(totals.attention_baseline, None);
-        assert_eq!(totals.backlog_baseline, Some(1));
+        assert_eq!(totals.needs_human, level(1, None));
+        assert_eq!(totals.in_progress, level(0, Some(0)));
     }
 
     #[test]
     fn a_missing_number_or_unloaded_history_makes_baselines_unknown() {
         let mut gap = repository(vec![issue(1, 10, &[]), issue(3, 20, &[])]);
         let totals = evaluate(std::slice::from_ref(&gap), START);
-        assert_eq!(totals.backlog_baseline, None);
-        assert!(!totals.events_complete && totals.current_complete);
+        assert_eq!(totals.needs_human.baseline, None);
+        assert!(!totals.closed_complete && totals.current_complete);
 
         gap.pull_requests.push(2);
         assert_eq!(
-            evaluate(std::slice::from_ref(&gap), START).backlog_baseline,
-            Some(2)
+            evaluate(std::slice::from_ref(&gap), START)
+                .needs_human
+                .baseline,
+            Some(0)
         );
 
         gap.history_complete = false;
-        assert_eq!(evaluate(&[gap], START).backlog_baseline, None);
+        assert_eq!(evaluate(&[gap], START).needs_human.baseline, None);
     }
 
     #[test]
     fn a_removed_issue_counts_at_the_boundary_only_if_observed_through_it() {
-        let mut removed = issue(1, 10, &[(20, Labeled)]);
+        let mut removed = issue(1, 10, &[(20, LABEL)]);
         removed.gone_at = Some(200);
         removed.last_seen_at = 150;
         let totals = evaluate(&[repository(vec![removed.clone()])], START);
-        assert_eq!(totals.attention_baseline, Some(1));
-        assert_eq!(totals.attention, 0);
+        assert_eq!(totals.needs_human, level(0, Some(1)));
 
         removed.last_seen_at = 50;
         let totals = evaluate(&[repository(vec![removed.clone()])], START);
-        assert_eq!(totals.attention_baseline, None);
+        assert_eq!(totals.needs_human.baseline, None);
 
         removed.gone_at = Some(60);
         let totals = evaluate(&[repository(vec![removed])], START);
-        assert_eq!(totals.attention_baseline, Some(0));
+        assert_eq!(totals.needs_human.baseline, Some(0));
     }
 
     #[test]
@@ -347,10 +378,10 @@ mod tests {
             [repository(vec![source]), repository(vec![destination])]
         };
 
-        let totals = evaluate(&moved(&[(20, Labeled)]), START);
-        assert_eq!((totals.attention, totals.attention_baseline), (1, Some(1)));
+        let totals = evaluate(&moved(&[(20, LABEL)]), START);
+        assert_eq!(totals.needs_human, level(1, Some(1)));
 
-        let totals = evaluate(&moved(&[(130, Closed)]), 120);
-        assert_eq!((totals.closed, totals.backlog_baseline), (1, Some(1)));
+        let totals = evaluate(&moved(&[(20, LABEL), (130, Closed)]), 120);
+        assert_eq!((totals.closed, totals.needs_human.baseline), (1, Some(1)));
     }
 }

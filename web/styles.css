@@ -101,7 +101,7 @@ h1 {
 .metrics {
   flex: none;
   display: grid;
-  grid-template-columns: minmax(0, 2.2fr) repeat(4, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 2.2fr) repeat(3, minmax(0, 1fr));
   gap: 10px 24px;
   align-items: center;
 }
@@ -111,7 +111,7 @@ h1 {
 .metric .detail { font-size: 14px; }
 .metric .flags { font-size: 14px; font-weight: 700; min-height: 1.4em; }
 #metric-closed { transform: rotate(1.2deg); }
-#metric-reopened { transform: rotate(-1.2deg); }
+#metric-available { transform: rotate(-1.2deg); }
 
 #metric-attention {
   display: grid;
@@ -214,13 +214,12 @@ dialog::backdrop { background: #000c; }
   h1 { font-size: 104px; line-height: 0.85; transform: rotate(-3deg); }
   h1 span { display: block; }
   h2 { font-size: 44px; }
-  .metrics { grid-template-columns: minmax(0, 5fr) repeat(2, minmax(0, 3.5fr)); gap: 12px 30px; }
+  .metrics { grid-template-columns: minmax(0, 5fr) repeat(3, minmax(0, 3fr)); gap: 12px 30px; }
   .metric .value { font-size: 70px; }
   #metric-attention {
     display: flex;
     flex-direction: column;
     justify-content: center;
-    grid-row: span 2;
     align-self: stretch;
     padding: 18px 30px 20px;
   }
@@ -259,7 +258,7 @@ dialog::backdrop { background: #000c; }
   .gear { top: -140px; width: 220px; height: 220px; }
   h1 { font-size: clamp(44px, 11vw, 72px); }
   .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  #metric-attention { grid-column: span 2; }
+  #metric-attention, #metric-closed { grid-column: span 2; }
   .items { overflow: visible; }
   .items .row { flex-wrap: wrap; }
   .items .row-side { flex-basis: 100%; max-width: none; padding-left: 66px; text-align: left; }
