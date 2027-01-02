@@ -22,19 +22,22 @@ struct Harness {
     world: Arc<Mutex<World>>,
     engine: Arc<Engine>,
     clock: Clock,
-    directory: PathBuf,
+    // Last, so that it is removed after the engine has closed its database.
+    directory: Directory,
 }
 
-impl Drop for Harness {
+struct Directory(PathBuf);
+
+impl Drop for Directory {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.directory);
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
 async fn harness(world: World, config: Config) -> Harness {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let directory = std::env::temp_dir().join(format!(
-        "great-machine-test-{}-{}",
+    let directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "dashboard-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::SeqCst)
     ));
@@ -56,7 +59,7 @@ async fn harness(world: World, config: Config) -> Harness {
         world,
         engine: Arc::new(engine),
         clock,
-        directory,
+        directory: Directory(directory),
     }
 }
 
@@ -510,7 +513,7 @@ async fn reports_blocked_unblocked_and_unknown_without_exposing_hidden_blockers(
 async fn the_api_rejects_other_origins_and_never_exposes_the_credential() {
     let harness = harness(pair(), Config::default()).await;
     harness.engine.refresh_identity().await;
-    let static_files = harness.directory.join("web");
+    let static_files = harness.directory.0.join("web");
     std::fs::create_dir_all(&static_files).unwrap();
     std::fs::write(
         static_files.join("index.html"),
@@ -588,7 +591,7 @@ async fn the_api_rejects_other_origins_and_never_exposes_the_credential() {
     }
     assert!(seen.contains("Private question"));
     assert!(!seen.contains(TOKEN));
-    let database = std::fs::read(harness.directory.join("test.db")).unwrap();
+    let database = std::fs::read(harness.directory.0.join("test.db")).unwrap();
     let contains = |bytes: &[u8], needle: &str| {
         bytes
             .windows(needle.len())
@@ -614,7 +617,7 @@ async fn the_api_rejects_other_origins_and_never_exposes_the_credential() {
     let view = harness.view(7);
     assert_eq!(titles(&view), ["Public question"]);
     assert_eq!(view["summary"]["excluded"], json!([]));
-    let database = std::fs::read(harness.directory.join("test.db")).unwrap();
+    let database = std::fs::read(harness.directory.0.join("test.db")).unwrap();
     assert!(!contains(&database, "Private question"));
 }
 
