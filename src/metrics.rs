@@ -2,8 +2,6 @@
 
 use std::collections::{BTreeSet, HashSet};
 
-pub const ATTENTION_LABEL: &str = "wayfinder:grilling";
-
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum ChangeKind {
     Closed,

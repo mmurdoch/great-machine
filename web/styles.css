@@ -199,6 +199,14 @@ dialog::backdrop { background: #000c; }
 .repository-form input { flex: 1; }
 #search { width: 100%; margin-top: 6px; }
 #available .row:first-child { border-top: 0; }
+.labels-form {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 8px;
+}
+.labels-form button { grid-column: 2; justify-self: end; }
 
 @media (min-height: 960px) and (min-width: 801px) {
   .fit { gap: 16px; padding-top: 24px; }

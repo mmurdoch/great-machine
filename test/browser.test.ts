@@ -6,7 +6,7 @@ import { type Browser, type Page, chromium } from "playwright-core";
 
 import { type ControlledServer, startServer } from "../scripts/controlled-server.ts";
 
-const LABEL = "wayfinder:grilling";
+const LABEL = "needs human";
 const REPOSITORY = "acme/repo-1";
 
 let server: ControlledServer;
@@ -90,7 +90,7 @@ test("shows counts, signed changes and blocking for the chosen period", async ()
   await until(async () => (await value("opened")) === "42", "30-day count");
 
   const first = page.locator("#attention li").first();
-  assert.match(await first.innerText(), /Decide the storage format[\s\S]*Reason: wayfinder:grilling[\s\S]*Blocked/);
+  assert.match(await first.innerText(), /Decide the storage format[\s\S]*Reason: needs human[\s\S]*Blocked/);
   assert.equal(
     await first.getByRole("link", { name: "Decide the storage format" }).getAttribute("href"),
     `https://github.com/${REPOSITORY}/issues/1`,
@@ -161,6 +161,36 @@ test("keeps text contrast at WCAG AA and focus visible", async () => {
   assert.equal(outline, "solid");
 });
 
+test("changes the labels with the keyboard", async () => {
+  await server.control({ action: "open", repository: REPOSITORY, title: "Triage this", labels: ["triage"], daysAgo: 1 });
+  const attention = page.getByLabel("Needs Human Attention", { exact: true }).and(page.locator("input"));
+  const open = async () => {
+    await page.locator("#open-labels").focus();
+    await page.keyboard.press("Enter");
+  };
+  await open();
+  assert.equal(await attention.inputValue(), LABEL);
+  assert.equal(await page.getByLabel("In Progress", { exact: true }).inputValue(), "in progress");
+  assert.equal(await page.getByLabel("Available", { exact: true }).inputValue(), "ready");
+  const contrast = await page.evaluate(lowestContrast);
+  assert.ok(contrast.ratio >= 4.5, `${contrast.ratio.toFixed(2)} for ${contrast.text}`);
+
+  await attention.fill(" ");
+  await page.keyboard.press("Enter");
+  await until(async () => (await text("#labels-error")).includes("1 to 50 characters"), "label error");
+  await attention.fill("triage");
+  await page.keyboard.press("Enter");
+  await until(async () => (await value("attention")) === "1", "issues with the new label");
+  assert.match(await text("#attention"), /Triage this[\s\S]*Reason: triage/);
+  assert.equal(await page.evaluate(() => document.activeElement?.id), "open-labels");
+
+  await open();
+  assert.equal(await attention.inputValue(), "triage");
+  await attention.fill(LABEL);
+  await page.keyboard.press("Enter");
+  await until(async () => (await value("attention")) === "42", "issues with the original label");
+});
+
 test("marks stale data, hides denied data and restores it", async () => {
   await server.control({ action: "fail", path: `${REPOSITORY}/issues` });
   await until(async () => (await text("#status")).includes("Stale"), "stale warning");
@@ -175,7 +205,7 @@ test("marks stale data, hides denied data and restores it", async () => {
   assert.match(await text("#attention-empty"), /does not mean there are no issues/);
 
   await server.control({ action: "allow", repository: REPOSITORY });
-  await until(async () => (await value("backlog")) === "43", "restored data");
+  await until(async () => (await value("backlog")) === "44", "restored data");
 });
 
 test("removes a repository and its data, and reports no script errors", async () => {

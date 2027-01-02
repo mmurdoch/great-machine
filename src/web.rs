@@ -7,12 +7,13 @@ use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
 
 use crate::engine::{Engine, EngineError};
+use crate::store::Labels;
 
 pub fn frontend_directory() -> std::io::Result<PathBuf> {
     let directory = std::env::current_dir()?.join("dist");
@@ -44,6 +45,7 @@ pub fn router(engine: Arc<Engine>, web: PathBuf, port: u16) -> Router {
         .route("/api/repositories", post(add))
         .route("/api/repositories/available", get(available))
         .route("/api/repositories/{id}", delete(remove))
+        .route("/api/labels", put(set_labels))
         .fallback(get(file))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app)
@@ -116,6 +118,10 @@ async fn add(State(app): State<App>, Json(new): Json<NewRepository>) -> Response
 
 async fn remove(State(app): State<App>, Path(id): Path<i64>) -> Response {
     respond(app.engine.remove_repository(id).map(|()| json!({})))
+}
+
+async fn set_labels(State(app): State<App>, Json(labels): Json<Labels>) -> Response {
+    respond(app.engine.set_labels(&labels).map(|()| json!({})))
 }
 
 async fn available(State(app): State<App>) -> Response {

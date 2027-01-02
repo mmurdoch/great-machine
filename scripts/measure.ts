@@ -9,7 +9,7 @@ import { type Page, chromium } from "playwright-core";
 
 import { startServer } from "./controlled-server.ts";
 
-const LABEL = "wayfinder:grilling";
+const LABEL = "needs human";
 const REPOSITORIES = 5;
 const ISSUES = 100;
 const KINDS = ["open", "close", "reopen", "unlabel", "label", "open unlabelled", "close"] as const;

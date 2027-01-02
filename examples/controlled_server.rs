@@ -90,7 +90,7 @@ fn populate(world: &mut World, name: &str, issues: usize) {
     for index in 0..issues {
         let created = now() - (1 + index as i64 % 100) * DAY;
         let labels: &[&str] = if index % 10 == 0 {
-            &["wayfinder:grilling"]
+            &["needs human"]
         } else {
             &["bug"]
         };
