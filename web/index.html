@@ -9,12 +9,17 @@
 </head>
 <body>
   <main class="fit">
+    <svg class="gear" viewBox="0 0 520 520" aria-hidden="true">
+      <circle cx="260" cy="260" r="215" stroke-width="60" stroke-dasharray="48.2 36.2"/>
+      <circle cx="260" cy="260" r="165" stroke-width="56"/>
+      <circle cx="260" cy="260" r="70" stroke-width="34"/>
+    </svg>
     <header class="top">
-      <h1>Great Machine</h1>
-      <span id="account" class="muted"></span>
+      <h1><span>Great</span> <span>Machine</span></h1>
+      <span id="account"></span>
     </header>
     <div class="toolbar">
-      <p id="period-note" class="muted"></p>
+      <p id="period-note"></p>
       <div class="controls">
         <div class="period-toggle" role="group" aria-label="Period">
           <button type="button" data-days="7" aria-pressed="false">7 days</button>
@@ -26,30 +31,30 @@
     </div>
     <p id="status" class="status" role="status" hidden></p>
     <section class="metrics" aria-label="Summary">
-      <article class="card metric" id="metric-opened">
-        <h2>Opened</h2><p class="value">—</p><p class="detail"></p><p class="flags"></p>
-      </article>
-      <article class="card metric" id="metric-closed">
-        <h2>Closed</h2><p class="value">—</p><p class="detail"></p><p class="flags"></p>
-      </article>
-      <article class="card metric" id="metric-reopened">
-        <h2>Reopened</h2><p class="value">—</p><p class="detail"></p><p class="flags"></p>
-      </article>
-      <article class="card metric" id="metric-backlog">
-        <h2>Open backlog</h2><p class="value">—</p><p class="detail"></p><p class="flags"></p>
-      </article>
-      <article class="card metric" id="metric-attention">
+      <article class="metric" id="metric-attention">
         <h2>Need human attention</h2><p class="value">—</p><p class="detail"></p><p class="flags"></p>
       </article>
+      <article class="metric" id="metric-opened">
+        <h2>Opened</h2><p class="value">—</p><p class="detail"></p><p class="flags"></p>
+      </article>
+      <article class="metric" id="metric-closed">
+        <h2>Closed</h2><p class="value">—</p><p class="detail"></p><p class="flags"></p>
+      </article>
+      <article class="metric" id="metric-reopened">
+        <h2>Reopened</h2><p class="value">—</p><p class="detail"></p><p class="flags"></p>
+      </article>
+      <article class="metric" id="metric-backlog">
+        <h2>Open backlog</h2><p class="value">—</p><p class="detail"></p><p class="flags"></p>
+      </article>
     </section>
-    <section class="card list" aria-labelledby="attention-title">
+    <section class="list" aria-labelledby="attention-title">
       <div class="section-title">
         <h2 id="attention-title">Needs Human Attention</h2>
-        <span id="attention-count" class="muted"></span>
+        <span id="attention-count"></span>
       </div>
       <ul id="attention" class="items" tabindex="0" aria-labelledby="attention-title"></ul>
       <p id="attention-empty" class="empty">Loading…</p>
-      <p class="foot muted">Includes blocked issues · Open an issue in GitHub to act</p>
+      <p class="foot">Includes blocked issues · Open an issue in GitHub to act</p>
     </section>
   </main>
 
@@ -70,7 +75,7 @@
     <h3>Your accessible repositories</h3>
     <input id="search" type="search" autocomplete="off" aria-label="Search accessible repositories"
       placeholder="Search">
-    <p id="available-note" class="muted"></p>
+    <p id="available-note"></p>
     <ul id="available" tabindex="-1"></ul>
   </dialog>
 </body>

@@ -119,7 +119,9 @@ function renderCapsules(dashboard: VerifiedDashboard | null): void {
     const capsule = dashboard?.summary[name];
     const level = name === "backlog" || name === "attention";
     const detail = !capsule ? "" : level ? formatChange(capsule) : formatRate(capsule.perDay);
-    card.querySelector(".value")!.textContent = formatValue(capsule?.value ?? null);
+    const value = formatValue(capsule?.value ?? null);
+    card.querySelector(".value")!.textContent = value;
+    card.classList.toggle("long", value.length > 3);
     card.querySelector(".detail")!.textContent = detail;
     const flags =
       capsule && dashboard.repositories.length > 0
