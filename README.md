@@ -1,9 +1,9 @@
 # Great Machine
 
-A local, read-only dashboard of issue progress across GitHub.com repositories: openings,
-closures, reopenings, the open backlog, and the open issues whose label says they need a
-person. A Rust backend on this computer reads GitHub with your GitHub CLI
-account and serves a TypeScript frontend on a loopback address.
+A local, read-only dashboard of issue progress across GitHub.com repositories: closures,
+and the open issues whose labels say they need a person, are in progress or are available. A
+Rust backend on this computer reads GitHub with your GitHub CLI account and serves a
+TypeScript frontend on a loopback address.
 
 ## Windows prerequisites
 
@@ -58,8 +58,8 @@ apply to every repository and account, and letter case does not matter.
 | In Progress | `in progress` |
 | Available | `ready` |
 
-Changing the Needs Human Attention label reloads every repository. The In Progress and
-Available labels are stored, but the dashboard does not show those issues yet.
+Changing a label reloads every repository. Only Needs Human Attention issues are listed; the
+other states are counted.
 
 Earlier versions always used `wayfinder:grilling` for Needs Human Attention. To keep using
 it, enter it as that state's label.
@@ -91,10 +91,12 @@ The application only shows a signed change when it can account for every issue:
 - Issues and pull requests share one number sequence. A missing number that the application
   never observed, such as an issue deleted before first use **or a number used by a GitHub
   Discussion**, makes that repository's baseline unavailable.
-- Renaming or deleting the Needs Human Attention label on GitHub leaves history that no
-  longer agrees with the issue's current labels.
-- After a different label is chosen for that state, the application cannot tell whether an issue
-  that has since been deleted or transferred carried the new one.
+- Renaming or deleting a state's label on GitHub leaves history that no longer agrees with
+  the issue's current labels.
+- After a different label is chosen for a state, the application cannot tell whether an issue
+  that has since been deleted or transferred carried the new one. The same applies to In
+  Progress and Available for issues removed before an upgrade from a version that did not
+  count them.
 - Deletion of the highest-numbered item before the application first saw it cannot be
   detected at all, so it does not make a baseline unavailable.
 

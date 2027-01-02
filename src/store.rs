@@ -5,7 +5,9 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, Result, params};
 use serde::{Deserialize, Serialize};
 
-use crate::metrics::{Change, ChangeKind, IssueRecord, RepositoryRecord};
+use crate::metrics::{
+    AVAILABLE, Change, ChangeKind, IN_PROGRESS, IssueRecord, NEEDS_HUMAN, RepositoryRecord, States,
+};
 
 const SCHEMA: &str = "
 PRAGMA secure_delete = ON;
@@ -25,7 +27,7 @@ CREATE TABLE IF NOT EXISTS issues (
     title TEXT NOT NULL,
     url TEXT NOT NULL,
     open INTEGER NOT NULL,
-    attention INTEGER NOT NULL,
+    labelled INTEGER NOT NULL,
     created_at INTEGER NOT NULL,
     last_seen_at INTEGER NOT NULL,
     gone_at INTEGER,
@@ -45,6 +47,7 @@ CREATE TABLE IF NOT EXISTS events (
     number INTEGER NOT NULL,
     kind TEXT NOT NULL,
     at INTEGER NOT NULL,
+    labelled INTEGER NOT NULL,
     PRIMARY KEY (repository_id, id)
 );
 CREATE TABLE IF NOT EXISTS labels (
@@ -74,6 +77,24 @@ impl Default for Labels {
     }
 }
 
+impl Labels {
+    fn by_state(&self) -> [(States, &str); 3] {
+        [
+            (NEEDS_HUMAN, &self.needs_human),
+            (IN_PROGRESS, &self.in_progress),
+            (AVAILABLE, &self.available),
+        ]
+    }
+
+    /// The states that a label of this name denotes.
+    pub fn states_of(&self, name: &str) -> States {
+        self.by_state()
+            .into_iter()
+            .filter(|(_, label)| same_label(label, name))
+            .fold(0, |states, (state, _)| states | state)
+    }
+}
+
 /// GitHub label names are unique without regard to case.
 pub fn same_label(one: &str, other: &str) -> bool {
     one.to_lowercase() == other.to_lowercase()
@@ -90,7 +111,7 @@ pub struct IssueData {
     pub title: String,
     pub url: String,
     pub open: bool,
-    pub attention: bool,
+    pub labelled: States,
     pub created_at: i64,
     pub blocked_by: u64,
     pub total_blocked_by: u64,
@@ -99,11 +120,45 @@ pub struct IssueData {
 pub fn open(path: &Path) -> Result<Connection> {
     let connection = Connection::open(path)?;
     connection.execute_batch(SCHEMA)?;
+    migrate(&connection)?;
     if stored_labels(&connection)?.is_none() {
         // Also discards evidence gathered under the fixed label of earlier versions.
         save_labels(&connection, &Labels::default())?;
     }
     Ok(connection)
+}
+
+/// Earlier versions kept evidence for the Needs Human Attention label only.
+fn migrate(db: &Connection) -> Result<()> {
+    let outdated = db
+        .prepare("SELECT 1 FROM pragma_table_info('issues') WHERE name = 'attention'")?
+        .exists([])?;
+    if !outdated {
+        return Ok(());
+    }
+    let transaction = db.unchecked_transaction()?;
+    transaction.execute_batch(&format!(
+        "ALTER TABLE issues RENAME COLUMN attention TO labelled;
+         ALTER TABLE events ADD COLUMN labelled INTEGER NOT NULL DEFAULT {NEEDS_HUMAN};"
+    ))?;
+    forget_label_evidence(&transaction, IN_PROGRESS | AVAILABLE)?;
+    transaction.commit()
+}
+
+/// Discards the label history of these states.
+fn forget_label_evidence(db: &Connection, states: States) -> Result<()> {
+    db.execute(
+        "UPDATE events SET labelled = labelled & ~?1 WHERE kind IN ('labeled', 'unlabeled')",
+        [states],
+    )?;
+    db.execute(
+        "DELETE FROM events WHERE kind IN ('labeled', 'unlabeled') AND labelled = 0",
+        [],
+    )?;
+    // Loading overwrites this for issues that still exist. For those that do not, a
+    // label without history is a contradiction, so their baseline is unknown.
+    db.execute("UPDATE issues SET labelled = labelled | ?1", [states])?;
+    Ok(())
 }
 
 fn stored_labels(db: &Connection) -> Result<Option<Labels>> {
@@ -125,27 +180,28 @@ pub fn labels(db: &Connection) -> Result<Labels> {
     Ok(stored_labels(db)?.unwrap_or_default())
 }
 
-/// Returns whether the attention label changed, in which case the evidence for the previous
-/// one is discarded and every repository must be loaded again.
+/// Returns whether any label changed, in which case the evidence for the previous one is
+/// discarded and every repository must be loaded again.
 pub fn save_labels(db: &Connection, labels: &Labels) -> Result<bool> {
     let transaction = db.unchecked_transaction()?;
-    let changed = stored_labels(&transaction)?
-        .is_none_or(|previous| !same_label(&previous.needs_human, &labels.needs_human));
-    if changed {
-        transaction.execute(
-            "DELETE FROM events WHERE kind IN ('labeled', 'unlabeled')",
-            [],
-        )?;
-        // Loading overwrites this for issues that still exist. For those that do not, a
-        // label without history is a contradiction, so their baseline is unknown.
-        transaction.execute("UPDATE issues SET attention = 1", [])?;
+    let changed = match stored_labels(&transaction)? {
+        None => NEEDS_HUMAN | IN_PROGRESS | AVAILABLE,
+        Some(previous) => previous
+            .by_state()
+            .into_iter()
+            .zip(labels.by_state())
+            .filter(|((_, previous), (_, next))| !same_label(previous, next))
+            .fold(0, |states, ((state, _), _)| states | state),
+    };
+    if changed != 0 {
+        forget_label_evidence(&transaction, changed)?;
     }
     transaction.execute(
         "INSERT OR REPLACE INTO labels VALUES (1, ?1, ?2, ?3)",
         params![labels.needs_human, labels.in_progress, labels.available],
     )?;
     transaction.commit()?;
-    Ok(changed)
+    Ok(changed != 0)
 }
 
 /// Restricts a data directory, and so the database files in it, to the current user.
@@ -260,7 +316,7 @@ pub fn save_issue(db: &Connection, repository: i64, issue: &IssueData, seen_at: 
         "INSERT INTO issues VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, NULL, ?10, ?11)
          ON CONFLICT (repository_id, number) DO UPDATE SET
            node_id = excluded.node_id, title = excluded.title, url = excluded.url,
-           open = excluded.open, attention = excluded.attention,
+           open = excluded.open, labelled = excluded.labelled,
            last_seen_at = excluded.last_seen_at, gone_at = NULL, moved_to = NULL,
            blocked_by = excluded.blocked_by, total_blocked_by = excluded.total_blocked_by",
         params![
@@ -270,7 +326,7 @@ pub fn save_issue(db: &Connection, repository: i64, issue: &IssueData, seen_at: 
             issue.title,
             issue.url,
             issue.open,
-            issue.attention,
+            issue.labelled,
             issue.created_at,
             seen_at,
             issue.blocked_by as i64,
@@ -295,26 +351,29 @@ pub fn save_event(
     number: u64,
     change: Change,
 ) -> Result<()> {
-    let kind = match change.kind {
-        ChangeKind::Closed => "closed",
-        ChangeKind::Reopened => "reopened",
-        ChangeKind::Labeled => "labeled",
-        ChangeKind::Unlabeled => "unlabeled",
-        ChangeKind::Transferred => "transferred",
+    let (kind, labelled) = match change.kind {
+        ChangeKind::Closed => ("closed", 0),
+        ChangeKind::Reopened => ("reopened", 0),
+        ChangeKind::Labeled(states) => ("labeled", states),
+        ChangeKind::Unlabeled(states) => ("unlabeled", states),
+        ChangeKind::Transferred => ("transferred", 0),
     };
+    // A changed label can alter which states an already stored event concerns.
     db.execute(
-        "INSERT OR IGNORE INTO events VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![repository, id, number as i64, kind, change.at],
+        "INSERT INTO events VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (repository_id, id) DO UPDATE SET labelled = excluded.labelled",
+        params![repository, id, number as i64, kind, change.at, labelled],
     )?;
     Ok(())
 }
 
-pub fn change_kind(event: &str) -> Option<ChangeKind> {
+/// `labelled` is the states denoted by the label of a label event.
+pub fn change_kind(event: &str, labelled: States) -> Option<ChangeKind> {
     Some(match event {
         "closed" => ChangeKind::Closed,
         "reopened" => ChangeKind::Reopened,
-        "labeled" => ChangeKind::Labeled,
-        "unlabeled" => ChangeKind::Unlabeled,
+        "labeled" => ChangeKind::Labeled(labelled),
+        "unlabeled" => ChangeKind::Unlabeled(labelled),
         "transferred" => ChangeKind::Transferred,
         _ => return None,
     })
@@ -343,7 +402,7 @@ pub fn mark_gone(
 pub fn record(db: &Connection, repository: i64) -> Result<RepositoryRecord> {
     let mut issues: Vec<IssueRecord> = db
         .prepare(
-            "SELECT number, node_id, created_at, open, attention, last_seen_at, gone_at, moved_to
+            "SELECT number, node_id, created_at, open, labelled, last_seen_at, gone_at, moved_to
              FROM issues WHERE repository_id = ?1 ORDER BY number",
         )?
         .query_map([repository], |row| {
@@ -352,7 +411,7 @@ pub fn record(db: &Connection, repository: i64) -> Result<RepositoryRecord> {
                 node_id: row.get(1)?,
                 created_at: row.get(2)?,
                 open: row.get(3)?,
-                attention: row.get(4)?,
+                labelled: row.get(4)?,
                 last_seen_at: row.get(5)?,
                 gone_at: row.get(6)?,
                 moved_to: row.get(7)?,
@@ -361,12 +420,13 @@ pub fn record(db: &Connection, repository: i64) -> Result<RepositoryRecord> {
         })?
         .collect::<Result<_>>()?;
 
-    let mut statement =
-        db.prepare("SELECT number, kind, at FROM events WHERE repository_id = ?1 ORDER BY at, id")?;
+    let mut statement = db.prepare(
+        "SELECT number, kind, at, labelled FROM events WHERE repository_id = ?1 ORDER BY at, id",
+    )?;
     let mut rows = statement.query([repository])?;
     while let Some(row) = rows.next()? {
         let number = row.get::<_, i64>(0)? as u64;
-        let Some(kind) = change_kind(&row.get::<_, String>(1)?) else {
+        let Some(kind) = change_kind(&row.get::<_, String>(1)?, row.get(3)?) else {
             continue;
         };
         if let Ok(index) = issues.binary_search_by_key(&number, |issue| issue.number) {
@@ -400,9 +460,9 @@ pub struct AttentionIssue {
 pub fn attention_issues(db: &Connection, repository: i64) -> Result<Vec<AttentionIssue>> {
     db.prepare(
         "SELECT number, title, url, blocked_by, total_blocked_by FROM issues
-         WHERE repository_id = ?1 AND open AND attention AND gone_at IS NULL ORDER BY number",
+         WHERE repository_id = ?1 AND open AND labelled & ?2 AND gone_at IS NULL ORDER BY number",
     )?
-    .query_map([repository], |row| {
+    .query_map(params![repository, NEEDS_HUMAN], |row| {
         Ok(AttentionIssue {
             number: row.get::<_, i64>(0)? as u64,
             title: row.get(1)?,

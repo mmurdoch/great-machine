@@ -122,12 +122,11 @@ function issueRow(issue: AttentionIssue): HTMLElement {
 }
 
 function renderCapsules(dashboard: VerifiedDashboard | null): void {
-  const names: CapsuleName[] = ["opened", "closed", "reopened", "backlog", "attention"];
+  const names: CapsuleName[] = ["attention", "closed", "inProgress", "available"];
   for (const name of names) {
     const card = byId(`metric-${name}`);
     const capsule = dashboard?.summary[name];
-    const level = name === "backlog" || name === "attention";
-    const detail = !capsule ? "" : level ? formatChange(capsule) : formatRate(capsule.perDay);
+    const detail = !capsule ? "" : name === "closed" ? formatRate(capsule.perDay) : formatChange(capsule);
     const value = formatValue(capsule?.value ?? null);
     card.querySelector(".value")!.textContent = value;
     card.classList.toggle("long", value.length > 3);

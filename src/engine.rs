@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::Clock;
 use crate::github::{Client, GitHubError, Token};
-use crate::metrics::{self, Change, ChangeKind, RepositoryRecord};
+use crate::metrics::{self, Change, ChangeKind, Level, RepositoryRecord, States};
 use crate::store::{self, IssueData, Labels};
 
 const DAY: i64 = 86_400_000;
@@ -186,7 +186,7 @@ struct Context {
     token: Token,
     repository: i64,
     name: String,
-    attention_label: String,
+    labels: Labels,
 }
 
 pub struct Engine {
@@ -380,14 +380,14 @@ impl Engine {
         let state = self.state();
         let (identity, epoch, token) = self.current(&state).ok()?;
         let name = store::selected_name(&state.db, identity, repository).ok()??;
-        let attention_label = store::labels(&state.db).ok()?.needs_human;
+        let labels = store::labels(&state.db).ok()?;
         Some(Context {
             identity,
             epoch,
             token,
             repository,
             name,
-            attention_label,
+            labels,
         })
     }
 
@@ -593,7 +593,7 @@ impl Engine {
             let issue = if item["pull_request"].is_object() {
                 None
             } else {
-                Some(issue_data(item, number, &context.attention_label)?)
+                Some(issue_data(item, number, &context.labels)?)
             };
             items.push((number, issue));
         }
@@ -694,7 +694,7 @@ impl Engine {
                     && event["event"]
                         .as_str()
                         .is_some_and(|kind| kind.starts_with("blocked_by_"));
-                if let Some((number, change)) = issue_change(event, &context.attention_label)? {
+                if let Some((number, change)) = issue_change(event, &context.labels)? {
                     changes.push((id, number, change));
                 }
             }
@@ -831,7 +831,7 @@ impl Engine {
         let mut state = self.state();
         self.current(&state)?;
         if store::save_labels(&state.db, &labels)? {
-            // Work in progress used the previous label, so its results must not be recorded.
+            // Work in progress used the previous labels, so its results must not be recorded.
             state.repositories.clear();
             state.epoch += 1;
         }
@@ -967,22 +967,16 @@ impl Engine {
             let value = (has_data && (complete || value > 0)).then_some(value);
             (value, complete)
         };
-        let events = |value: u64, complete: bool| {
-            let (value, complete) = count(value, complete);
-            json!({
-                "value": value,
-                "complete": complete,
-                "perDay": value.map(|value| value as f64 / f64::from(days)),
-            })
-        };
+        let (closed, closed_complete) = count(totals.closed, totals.closed_complete);
         let history_loading = shown
             .iter()
             .any(|(.., runtime)| !runtime.history_complete && !runtime.history_unavailable);
-        let level = |value: u64, baseline: Option<u64>| {
-            let (shown_value, complete) = count(value, totals.current_complete);
-            let change = baseline
+        let level = |level: Level| {
+            let (shown_value, complete) = count(level.count, totals.current_complete);
+            let change = level
+                .baseline
                 .filter(|_| has_data && totals.current_complete)
-                .map(|baseline| value as i64 - baseline as i64);
+                .map(|baseline| level.count as i64 - baseline as i64);
             let note = match change {
                 Some(_) => None,
                 None if !has_data || !totals.current_complete => {
@@ -1026,11 +1020,14 @@ impl Engine {
             "labels": labels,
             "repositories": repositories,
             "summary": {
-                "opened": events(totals.opened, totals.opened_complete),
-                "closed": events(totals.closed, totals.events_complete),
-                "reopened": events(totals.reopened, totals.events_complete),
-                "backlog": level(totals.backlog, totals.backlog_baseline),
-                "attention": level(totals.attention, totals.attention_baseline),
+                "attention": level(totals.needs_human),
+                "closed": {
+                    "value": closed,
+                    "complete": closed_complete,
+                    "perDay": closed.map(|value| value as f64 / f64::from(days)),
+                },
+                "inProgress": level(totals.in_progress),
+                "available": level(totals.available),
                 "stale": shown.iter().any(|(_, _, status, _)| *status == "stale"),
                 "excluded": excluded,
             },
@@ -1108,7 +1105,7 @@ fn timestamp(value: &Value) -> Result<i64, EngineError> {
         .ok_or_else(unexpected)
 }
 
-fn issue_data(item: &Value, number: u64, attention_label: &str) -> Result<IssueData, EngineError> {
+fn issue_data(item: &Value, number: u64, labels: &Labels) -> Result<IssueData, EngineError> {
     let text = |field: &str| {
         item[field]
             .as_str()
@@ -1122,11 +1119,13 @@ fn issue_data(item: &Value, number: u64, attention_label: &str) -> Result<IssueD
         title: text("title")?,
         url: text("html_url")?,
         open: text("state")? == "open",
-        attention: item["labels"]
+        labelled: item["labels"]
             .as_array()
             .ok_or_else(unexpected)?
             .iter()
-            .any(|label| is_label(&label["name"], attention_label)),
+            .fold(0, |states, label| {
+                states | states_of(&label["name"], labels)
+            }),
         created_at: timestamp(&item["created_at"])?,
         blocked_by: dependencies["blocked_by"].as_u64().unwrap_or(0),
         // Without a summary, the blocker list can never be shown to be complete.
@@ -1136,21 +1135,19 @@ fn issue_data(item: &Value, number: u64, attention_label: &str) -> Result<IssueD
     })
 }
 
-fn is_label(name: &Value, label: &str) -> bool {
-    name.as_str()
-        .is_some_and(|name| store::same_label(name, label))
+fn states_of(name: &Value, labels: &Labels) -> States {
+    name.as_str().map_or(0, |name| labels.states_of(name))
 }
 
-fn issue_change(
-    event: &Value,
-    attention_label: &str,
-) -> Result<Option<(u64, Change)>, EngineError> {
-    let Some(kind) = event["event"].as_str().and_then(store::change_kind) else {
+fn issue_change(event: &Value, labels: &Labels) -> Result<Option<(u64, Change)>, EngineError> {
+    let states = states_of(&event["label"]["name"], labels);
+    let Some(kind) = event["event"]
+        .as_str()
+        .and_then(|kind| store::change_kind(kind, states))
+    else {
         return Ok(None);
     };
-    if matches!(kind, ChangeKind::Labeled | ChangeKind::Unlabeled)
-        && !is_label(&event["label"]["name"], attention_label)
-    {
+    if matches!(kind, ChangeKind::Labeled(0) | ChangeKind::Unlabeled(0)) {
         return Ok(None);
     }
     let issue = &event["issue"];

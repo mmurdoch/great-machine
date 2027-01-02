@@ -35,6 +35,9 @@ before(async () => {
   for (let index = 0; index < 40; index += 1) {
     await open(`Backlog question ${index + 1}`, 10);
   }
+  await open("Pick up the release notes", 1, ["in progress"]);
+  await open("Write the setup guide", 40, ["ready"]);
+  await open("Tidy the examples", 2, ["ready"]);
   await page.goto(server.app);
 });
 
@@ -57,7 +60,7 @@ const value = (name: string) => text(`#metric-${name} .value`);
 
 test("starts empty and selects repositories with the keyboard", async () => {
   await until(async () => (await text("#attention-empty")).includes("No repositories selected"), "empty state");
-  assert.equal(await value("opened"), "—");
+  assert.equal(await value("attention"), "—");
 
   await page.locator("#open-repositories").focus();
   await page.keyboard.press("Enter");
@@ -77,17 +80,18 @@ test("starts empty and selects repositories with the keyboard", async () => {
 
 test("shows counts, signed changes and blocking for the chosen period", async () => {
   await until(async () => (await value("attention")) === "42", "attention count");
-  assert.equal(await value("opened"), "42");
   assert.equal(await value("closed"), "0");
-  assert.equal(await value("backlog"), "43");
-  assert.match(await text("#metric-opened .detail"), /^1\.4 per day$/);
+  assert.equal(await value("inProgress"), "1");
+  assert.equal(await value("available"), "2");
+  assert.equal(await text("#metric-closed .detail"), "0.0 per day");
   assert.equal(await text("#metric-attention .detail"), "+41 since period start");
-  assert.equal(await text("#metric-backlog .detail"), "+42 since period start");
+  assert.equal(await text("#metric-inProgress .detail"), "+1 since period start");
+  assert.equal(await text("#metric-available .detail"), "+1 since period start");
 
   await page.getByRole("button", { name: "90 days" }).click();
-  await until(async () => (await value("opened")) === "43", "90-day count");
+  await until(async () => (await text("#metric-available .detail")) === "+2 since period start", "90-day change");
   await page.getByRole("button", { name: "30 days" }).click();
-  await until(async () => (await value("opened")) === "42", "30-day count");
+  await until(async () => (await text("#metric-available .detail")) === "+1 since period start", "30-day change");
 
   const first = page.locator("#attention li").first();
   assert.match(await first.innerText(), /Decide the storage format[\s\S]*Reason: needs human[\s\S]*Blocked/);
@@ -194,18 +198,18 @@ test("changes the labels with the keyboard", async () => {
 test("marks stale data, hides denied data and restores it", async () => {
   await server.control({ action: "fail", path: `${REPOSITORY}/issues` });
   await until(async () => (await text("#status")).includes("Stale"), "stale warning");
-  assert.match(await text("#metric-backlog .flags"), /Stale/);
+  assert.match(await text("#metric-available .flags"), /Stale/);
   assert.match(await text("#attention li >> nth=0"), /Stale: last known/);
   await server.control({ action: "recover" });
 
   await server.control({ action: "deny", repository: REPOSITORY });
   await until(async () => (await text("#status")).includes("Access denied"), "denied warning");
-  assert.equal(await value("backlog"), "—");
+  assert.equal(await value("available"), "—");
   assert.equal(await page.locator("#attention li").count(), 0);
   assert.match(await text("#attention-empty"), /does not mean there are no issues/);
 
   await server.control({ action: "allow", repository: REPOSITORY });
-  await until(async () => (await value("backlog")) === "44", "restored data");
+  await until(async () => (await value("available")) === "2", "restored data");
 });
 
 test("removes a repository and its data, and reports no script errors", async () => {
