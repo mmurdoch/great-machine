@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Great Machine</title>
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <main class="fit">
+    <header class="top">
+      <h1>Great Machine</h1>
+      <span id="account" class="muted"></span>
+    </header>
+    <div class="toolbar">
+      <p id="period-note" class="muted"></p>
+      <div class="controls">
+        <div class="period-toggle" role="group" aria-label="Period">
+          <button type="button" data-days="7" aria-pressed="false">7 days</button>
+          <button type="button" data-days="30" aria-pressed="true">30 days</button>
+          <button type="button" data-days="90" aria-pressed="false">90 days</button>
+        </div>
+        <button type="button" id="open-repositories" aria-haspopup="dialog">Repositories...</button>
+      </div>
+    </div>
+    <p id="status" class="status" role="status" hidden></p>
+    <section class="metrics" aria-label="Summary">
+      <article class="card metric" id="metric-opened">
+        <h2>Opened</h2><p class="value">—</p><p class="detail"></p><p class="flags"></p>
+      </article>
+      <article class="card metric" id="metric-closed">
+        <h2>Closed</h2><p class="value">—</p><p class="detail"></p><p class="flags"></p>
+      </article>
+      <article class="card metric" id="metric-reopened">
+        <h2>Reopened</h2><p class="value">—</p><p class="detail"></p><p class="flags"></p>
+      </article>
+      <article class="card metric" id="metric-backlog">
+        <h2>Open backlog</h2><p class="value">—</p><p class="detail"></p><p class="flags"></p>
+      </article>
+      <article class="card metric" id="metric-attention">
+        <h2>Need human attention</h2><p class="value">—</p><p class="detail"></p><p class="flags"></p>
+      </article>
+    </section>
+    <section class="card list" aria-labelledby="attention-title">
+      <div class="section-title">
+        <h2 id="attention-title">Needs Human Attention</h2>
+        <span id="attention-count" class="muted"></span>
+      </div>
+      <ul id="attention" class="items" tabindex="0" aria-labelledby="attention-title"></ul>
+      <p id="attention-empty" class="empty">Loading…</p>
+      <p class="foot muted">Includes blocked issues · Open an issue in GitHub to act</p>
+    </section>
+  </main>
+
+  <dialog id="repositories" aria-labelledby="repositories-title">
+    <div class="section-title">
+      <h2 id="repositories-title">Repositories</h2>
+      <button type="button" id="close-repositories">Close</button>
+    </div>
+    <form id="add-form" class="repository-form">
+      <input id="repository" name="repository" required autocomplete="off"
+        aria-label="Repository owner/name or GitHub URL" placeholder="owner/repository or GitHub URL">
+      <button type="submit" class="primary">Add</button>
+    </form>
+    <p id="dialog-error" class="error" role="alert"></p>
+    <h3>Selected</h3>
+    <ul id="selected" tabindex="-1"></ul>
+    <p id="selected-empty" class="empty">No repositories selected.</p>
+    <h3>Your accessible repositories</h3>
+    <input id="search" type="search" autocomplete="off" aria-label="Search accessible repositories"
+      placeholder="Search">
+    <p id="available-note" class="muted"></p>
+    <ul id="available" tabindex="-1"></ul>
+  </dialog>
+</body>
+</html>

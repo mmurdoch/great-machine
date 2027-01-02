@@ -1,0 +1,23 @@
+{
+  "name": "great-machine",
+  "version": "0.1.0",
+  "description": "Visual dashboard of GitHub issue progress",
+  "scripts": {
+    "test": "npm run typecheck && node --test web/test/view.test.ts && npm run build:web && cargo test --offline && node --test test/browser.test.ts",
+    "typecheck": "tsc -p tsconfig.check.json",
+    "build:web": "tsc -p tsconfig.build.json && node scripts/copy-assets.ts",
+    "build": "npm run build:web && cargo build --release",
+    "start": "npm run build:web && cargo run --release",
+    "measure": "npm run build:web && cargo build --release --example controlled_server && node scripts/measure.ts"
+  },
+  "type": "module",
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "playwright-core": "^1.66.1",
+    "typescript": "^7.1.2"
+  },
+  "private": true,
+  "engines": {
+    "node": ">=22.18"
+  }
+}
