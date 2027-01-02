@@ -1,8 +1,8 @@
 # Great Machine
 
 A local, read-only dashboard of issue progress across GitHub.com repositories: openings,
-closures, reopenings, the open backlog, and the open issues labelled `wayfinder:grilling`
-that need a person. A Rust backend on this computer reads GitHub with your GitHub CLI
+closures, reopenings, the open backlog, and the open issues whose label says they need a
+person. A Rust backend on this computer reads GitHub with your GitHub CLI
 account and serves a TypeScript frontend on a loopback address.
 
 ## Windows prerequisites
@@ -47,9 +47,26 @@ Start-Process http://127.0.0.1:8765
 Choose **Repositories...** and add repositories. To use another port or data folder, run
 `npm run build:web` and then `cargo run --release -- --port 9000 --data-dir D:\great-machine`.
 
+## Choose the labels
+
+Choose **Labels...** to set the GitHub issue label that denotes each state. The labels
+apply to every repository and account, and letter case does not matter.
+
+| State | Default label |
+| --- | --- |
+| Needs Human Attention | `needs human` |
+| In Progress | `in progress` |
+| Available | `ready` |
+
+Changing the Needs Human Attention label reloads every repository. The In Progress and
+Available labels are stored, but the dashboard does not show those issues yet.
+
+Earlier versions always used `wayfinder:grilling` for Needs Human Attention. To keep using
+it, enter it as that state's label.
+
 ## Your data
 
-Selections, issue titles and issue history, including those of private repositories, are
+Selections, labels, issue titles and issue history, including those of private repositories, are
 stored in `%LOCALAPPDATA%\GreatMachine`. The application restricts that folder to your
 Windows account and SYSTEM. Removing a repository deletes its stored data; deleting the
 folder resets the application.
@@ -74,8 +91,10 @@ The application only shows a signed change when it can account for every issue:
 - Issues and pull requests share one number sequence. A missing number that the application
   never observed, such as an issue deleted before first use **or a number used by a GitHub
   Discussion**, makes that repository's baseline unavailable.
-- A renamed or deleted `wayfinder:grilling` label leaves history that no longer agrees
-  with the issue's current labels.
+- Renaming or deleting the Needs Human Attention label on GitHub leaves history that no
+  longer agrees with the issue's current labels.
+- After a different label is chosen for that state, the application cannot tell whether an issue
+  that has since been deleted or transferred carried the new one.
 - Deletion of the highest-numbered item before the application first saw it cannot be
   detected at all, so it does not make a baseline unavailable.
 

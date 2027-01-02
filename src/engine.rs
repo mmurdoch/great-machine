@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 
 use crate::Clock;
 use crate::github::{Client, GitHubError, Token};
-use crate::metrics::{self, ATTENTION_LABEL, Change, ChangeKind, RepositoryRecord};
-use crate::store::{self, IssueData};
+use crate::metrics::{self, Change, ChangeKind, RepositoryRecord};
+use crate::store::{self, IssueData, Labels};
 
 const DAY: i64 = 86_400_000;
 const HOUR: i64 = 3_600_000;
@@ -186,6 +186,7 @@ struct Context {
     token: Token,
     repository: i64,
     name: String,
+    attention_label: String,
 }
 
 pub struct Engine {
@@ -379,12 +380,14 @@ impl Engine {
         let state = self.state();
         let (identity, epoch, token) = self.current(&state).ok()?;
         let name = store::selected_name(&state.db, identity, repository).ok()??;
+        let attention_label = store::labels(&state.db).ok()?.needs_human;
         Some(Context {
             identity,
             epoch,
             token,
             repository,
             name,
+            attention_label,
         })
     }
 
@@ -590,7 +593,7 @@ impl Engine {
             let issue = if item["pull_request"].is_object() {
                 None
             } else {
-                Some(issue_data(item, number)?)
+                Some(issue_data(item, number, &context.attention_label)?)
             };
             items.push((number, issue));
         }
@@ -691,7 +694,7 @@ impl Engine {
                     && event["event"]
                         .as_str()
                         .is_some_and(|kind| kind.starts_with("blocked_by_"));
-                if let Some((number, change)) = issue_change(event)? {
+                if let Some((number, change)) = issue_change(event, &context.attention_label)? {
                     changes.push((id, number, change));
                 }
             }
@@ -809,6 +812,32 @@ impl Engine {
         Ok(())
     }
 
+    pub fn set_labels(&self, labels: &Labels) -> Result<(), EngineError> {
+        let trimmed = |label: &str| {
+            let label = label.trim();
+            // GitHub allows no longer names.
+            (1..=50)
+                .contains(&label.chars().count())
+                .then(|| label.to_owned())
+                .ok_or(EngineError::InvalidRequest(
+                    "Enter a label of 1 to 50 characters for each state.",
+                ))
+        };
+        let labels = Labels {
+            needs_human: trimmed(&labels.needs_human)?,
+            in_progress: trimmed(&labels.in_progress)?,
+            available: trimmed(&labels.available)?,
+        };
+        let mut state = self.state();
+        self.current(&state)?;
+        if store::save_labels(&state.db, &labels)? {
+            // Work in progress used the previous label, so its results must not be recorded.
+            state.repositories.clear();
+            state.epoch += 1;
+        }
+        Ok(())
+    }
+
     /// Repositories the account can access, for browsing and searching.
     pub async fn available_repositories(&self) -> Result<Value, EngineError> {
         let (identity, epoch, token) = self.current(&self.state())?;
@@ -866,6 +895,7 @@ impl Engine {
             .identity
             .as_ref()
             .map(|identity| identity.login.clone());
+        let labels = store::labels(&state.db)?;
 
         let never_checked = Runtime::default();
         let mut records = Vec::new();
@@ -982,7 +1012,7 @@ impl Engine {
                     "number": issue.number,
                     "title": issue.title,
                     "url": issue.url,
-                    "reason": ATTENTION_LABEL,
+                    "reason": labels.needs_human,
                     "stale": *status == "stale",
                     "blocking": blocking,
                 }));
@@ -993,6 +1023,7 @@ impl Engine {
             "epoch": epoch,
             "identity": {"verified": true, "login": login},
             "period": {"days": days, "start": start},
+            "labels": labels,
             "repositories": repositories,
             "summary": {
                 "opened": events(totals.opened, totals.opened_complete),
@@ -1077,7 +1108,7 @@ fn timestamp(value: &Value) -> Result<i64, EngineError> {
         .ok_or_else(unexpected)
 }
 
-fn issue_data(item: &Value, number: u64) -> Result<IssueData, EngineError> {
+fn issue_data(item: &Value, number: u64, attention_label: &str) -> Result<IssueData, EngineError> {
     let text = |field: &str| {
         item[field]
             .as_str()
@@ -1095,7 +1126,7 @@ fn issue_data(item: &Value, number: u64) -> Result<IssueData, EngineError> {
             .as_array()
             .ok_or_else(unexpected)?
             .iter()
-            .any(|label| is_attention(&label["name"])),
+            .any(|label| is_label(&label["name"], attention_label)),
         created_at: timestamp(&item["created_at"])?,
         blocked_by: dependencies["blocked_by"].as_u64().unwrap_or(0),
         // Without a summary, the blocker list can never be shown to be complete.
@@ -1105,17 +1136,20 @@ fn issue_data(item: &Value, number: u64) -> Result<IssueData, EngineError> {
     })
 }
 
-fn is_attention(name: &Value) -> bool {
+fn is_label(name: &Value, label: &str) -> bool {
     name.as_str()
-        .is_some_and(|name| name.eq_ignore_ascii_case(ATTENTION_LABEL))
+        .is_some_and(|name| store::same_label(name, label))
 }
 
-fn issue_change(event: &Value) -> Result<Option<(u64, Change)>, EngineError> {
+fn issue_change(
+    event: &Value,
+    attention_label: &str,
+) -> Result<Option<(u64, Change)>, EngineError> {
     let Some(kind) = event["event"].as_str().and_then(store::change_kind) else {
         return Ok(None);
     };
     if matches!(kind, ChangeKind::Labeled | ChangeKind::Unlabeled)
-        && !is_attention(&event["label"]["name"])
+        && !is_label(&event["label"]["name"], attention_label)
     {
         return Ok(None);
     }

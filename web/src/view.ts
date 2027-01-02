@@ -41,9 +41,16 @@ export interface AttentionIssue {
   };
 }
 
+export interface Labels {
+  needsHuman: string;
+  inProgress: string;
+  available: string;
+}
+
 export interface VerifiedDashboard {
   epoch: number;
   identity: { verified: true; login: string };
+  labels: Labels;
   repositories: Repository[];
   summary: Record<CapsuleName, Capsule> & { stale: boolean; excluded: string[] };
   attention: AttentionIssue[];

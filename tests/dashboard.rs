@@ -11,12 +11,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use fake_github::{TOKEN, World, now};
 use great_machine::engine::{Config, Credentials, Engine};
+use great_machine::store::Labels;
 use great_machine::{Clock, store, web};
 use serde_json::{Value, json};
 
 const HOUR: i64 = 3_600_000;
 const DAY: i64 = 24 * HOUR;
-const LABEL: &str = "wayfinder:grilling";
+const LABEL: &str = "needs human";
 
 struct Harness {
     world: Arc<Mutex<World>>,
@@ -306,6 +307,91 @@ async fn follows_label_and_state_changes_and_keeps_evidence_of_deleted_issues() 
     assert_eq!(view["summary"]["attention"]["change"], -2);
     assert_eq!(view["summary"]["backlog"]["change"], -1);
     assert_eq!(view["summary"]["closed"]["complete"], false);
+}
+
+#[tokio::test]
+async fn a_changed_attention_label_replaces_the_previous_labels_issues_and_history() {
+    let mut world = World::default();
+    let at = now();
+    world.repository("acme/a", false);
+    world.open("acme/a", "Previous", &[LABEL], at - 20 * DAY);
+    world.open("acme/a", "First", &["Triage"], at - 20 * DAY);
+    world.open("acme/a", "Second", &["Triage"], at - 2 * DAY);
+    let deleted = world.open("acme/a", "Deleted", &[], at - 20 * DAY);
+    let harness = Harness::select(world, Config::default(), &["acme/a"]).await;
+    harness.sync().await;
+    assert_eq!(titles(&harness.view(7)), ["Previous"]);
+    assert_eq!(changes(&harness.view(7)), [1, 0].map(Value::from));
+
+    let labels = |needs_human: &str| Labels {
+        needs_human: needs_human.to_owned(),
+        ..Labels::default()
+    };
+    assert!(harness.engine.set_labels(&labels("  ")).is_err());
+    harness.engine.set_labels(&labels(" triage ")).unwrap();
+    let view = harness.view(7);
+    assert_eq!(status(&view, "acme/a"), "loading");
+    assert!(titles(&view).is_empty());
+
+    harness.sync().await;
+    let view = harness.view(7);
+    assert_eq!(titles(&view), ["First", "Second"]);
+    assert_eq!(view["attention"][0]["reason"], "triage");
+    assert_eq!(changes(&view), [1, 1].map(Value::from));
+
+    // Whether an issue that is gone carried the next label can no longer be established.
+    harness.world().delete("acme/a", deleted);
+    harness.reconcile().await;
+    assert_eq!(changes(&harness.view(7)), [0, 1].map(Value::from));
+    harness.engine.set_labels(&labels(LABEL)).unwrap();
+    harness.sync().await;
+    let view = harness.view(7);
+    assert_eq!(titles(&view), ["Previous"]);
+    assert_eq!(changes(&view), [Value::from(0), Value::Null]);
+}
+
+#[tokio::test]
+async fn labels_persist_and_other_labels_change_without_reloading() {
+    let harness = Harness::select(pair(), Config::default(), &["acme/public"]).await;
+    harness.sync().await;
+    let labels = Labels {
+        in_progress: "doing".to_owned(),
+        available: "up next".to_owned(),
+        ..Labels::default()
+    };
+    harness.engine.set_labels(&labels).unwrap();
+
+    let view = harness.view(7);
+    assert_eq!(status(&view, "acme/public"), "ok");
+    let expected = json!({"needsHuman": LABEL, "inProgress": "doing", "available": "up next"});
+    assert_eq!(view["labels"], expected);
+    let reopened = store::open(&harness.directory.0.join("test.db")).unwrap();
+    assert_eq!(json!(store::labels(&reopened).unwrap()), expected);
+}
+
+#[test]
+fn a_database_from_before_labels_were_configurable_discards_the_fixed_labels_history() {
+    let directory = Directory(
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("upgrade-{}", std::process::id())),
+    );
+    std::fs::create_dir_all(&directory.0).unwrap();
+    let path = directory.0.join("test.db");
+    let database = store::open(&path).unwrap();
+    database
+        .execute_batch(
+            "DROP TABLE labels;
+             INSERT INTO events VALUES (1, 1, 1, 'labeled', 5), (1, 2, 1, 'closed', 6);",
+        )
+        .unwrap();
+    drop(database);
+
+    let database = store::open(&path).unwrap();
+    let kinds: String = database
+        .query_row("SELECT group_concat(kind) FROM events", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(kinds, "closed");
 }
 
 #[tokio::test]

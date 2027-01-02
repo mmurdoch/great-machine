@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, Result, params};
+use serde::{Deserialize, Serialize};
 
 use crate::metrics::{Change, ChangeKind, IssueRecord, RepositoryRecord};
 
@@ -46,7 +47,37 @@ CREATE TABLE IF NOT EXISTS events (
     at INTEGER NOT NULL,
     PRIMARY KEY (repository_id, id)
 );
+CREATE TABLE IF NOT EXISTS labels (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    needs_human TEXT NOT NULL,
+    in_progress TEXT NOT NULL,
+    available TEXT NOT NULL
+);
 ";
+
+/// The GitHub labels that denote each state. Shared by every account, as the history is.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Labels {
+    pub needs_human: String,
+    pub in_progress: String,
+    pub available: String,
+}
+
+impl Default for Labels {
+    fn default() -> Self {
+        Self {
+            needs_human: "needs human".to_owned(),
+            in_progress: "in progress".to_owned(),
+            available: "ready".to_owned(),
+        }
+    }
+}
+
+/// GitHub label names are unique without regard to case.
+pub fn same_label(one: &str, other: &str) -> bool {
+    one.to_lowercase() == other.to_lowercase()
+}
 
 pub struct Selection {
     pub id: i64,
@@ -68,7 +99,53 @@ pub struct IssueData {
 pub fn open(path: &Path) -> Result<Connection> {
     let connection = Connection::open(path)?;
     connection.execute_batch(SCHEMA)?;
+    if stored_labels(&connection)?.is_none() {
+        // Also discards evidence gathered under the fixed label of earlier versions.
+        save_labels(&connection, &Labels::default())?;
+    }
     Ok(connection)
+}
+
+fn stored_labels(db: &Connection) -> Result<Option<Labels>> {
+    db.query_row(
+        "SELECT needs_human, in_progress, available FROM labels",
+        [],
+        |row| {
+            Ok(Labels {
+                needs_human: row.get(0)?,
+                in_progress: row.get(1)?,
+                available: row.get(2)?,
+            })
+        },
+    )
+    .optional()
+}
+
+pub fn labels(db: &Connection) -> Result<Labels> {
+    Ok(stored_labels(db)?.unwrap_or_default())
+}
+
+/// Returns whether the attention label changed, in which case the evidence for the previous
+/// one is discarded and every repository must be loaded again.
+pub fn save_labels(db: &Connection, labels: &Labels) -> Result<bool> {
+    let transaction = db.unchecked_transaction()?;
+    let changed = stored_labels(&transaction)?
+        .is_none_or(|previous| !same_label(&previous.needs_human, &labels.needs_human));
+    if changed {
+        transaction.execute(
+            "DELETE FROM events WHERE kind IN ('labeled', 'unlabeled')",
+            [],
+        )?;
+        // Loading overwrites this for issues that still exist. For those that do not, a
+        // label without history is a contradiction, so their baseline is unknown.
+        transaction.execute("UPDATE issues SET attention = 1", [])?;
+    }
+    transaction.execute(
+        "INSERT OR REPLACE INTO labels VALUES (1, ?1, ?2, ?3)",
+        params![labels.needs_human, labels.in_progress, labels.available],
+    )?;
+    transaction.commit()?;
+    Ok(changed)
 }
 
 /// Restricts a data directory, and so the database files in it, to the current user.

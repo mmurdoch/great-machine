@@ -2,6 +2,7 @@ import {
   type AttentionIssue,
   type CapsuleName,
   type Dashboard,
+  type Labels,
   type Repository,
   type VerifiedDashboard,
   capsuleFlags,
@@ -46,6 +47,13 @@ function node<K extends keyof HTMLElementTagNameMap>(
 const dialog = byId<HTMLDialogElement>("repositories");
 const repositoryInput = byId<HTMLInputElement>("repository");
 const search = byId<HTMLInputElement>("search");
+const labelsDialog = byId<HTMLDialogElement>("labels");
+const labelInputs: Record<keyof Labels, HTMLInputElement> = {
+  needsHuman: byId<HTMLInputElement>("label-needs-human"),
+  inProgress: byId<HTMLInputElement>("label-in-progress"),
+  available: byId<HTMLInputElement>("label-available"),
+};
+const labelNames = Object.keys(labelInputs) as (keyof Labels)[];
 
 let days = 30;
 let latestRequest = 0;
@@ -54,6 +62,7 @@ let lastResponseAt = 0;
 let epoch: number | null = null;
 let selected: Repository[] = [];
 let available: Available[] | null = null;
+let labels: Labels | null = null;
 const signatures = new Map<HTMLElement, string>();
 
 /** Rebuilds a list only when its content changes, keeping keyboard focus and scroll. */
@@ -139,9 +148,12 @@ function render(dashboard: Dashboard | null, problem = ""): void {
   if (epoch !== null && verified?.epoch !== epoch) {
     available = null;
     if (dialog.open) dialog.close();
+    if (labelsDialog.open) labelsDialog.close();
   }
   epoch = verified?.epoch ?? null;
   selected = verified?.repositories ?? [];
+  labels = verified?.labels ?? null;
+  byId("open-labels").setAttribute("aria-disabled", String(labels === null));
 
   if (dashboard && !dashboard.identity.verified) {
     problem = dashboard.identity.problem ?? "Verifying the GitHub account…";
@@ -255,16 +267,37 @@ async function poll(): Promise<void> {
   timer = window.setTimeout(() => void poll(), POLL_MS);
 }
 
+async function send(
+  method: "POST" | "PUT" | "DELETE",
+  path: string,
+  body?: object,
+): Promise<void> {
+  await request(path, {
+    method,
+    headers: { "x-great-machine": "1", "content-type": "application/json" },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+}
+
 async function change(method: "POST" | "DELETE", path: string, body?: object): Promise<void> {
   const error = byId("dialog-error");
   error.textContent = "";
   try {
-    await request(path, {
-      method,
-      headers: { "x-great-machine": "1", "content-type": "application/json" },
-      ...(body ? { body: JSON.stringify(body) } : {}),
-    });
+    await send(method, path, body);
     if (method === "POST") repositoryInput.value = "";
+    await poll();
+  } catch (failure) {
+    error.textContent = failure instanceof Error ? failure.message : "The change failed.";
+  }
+}
+
+async function saveLabels(): Promise<void> {
+  const error = byId("labels-error");
+  error.textContent = "";
+  try {
+    const entries = labelNames.map((name) => [name, labelInputs[name].value]);
+    await send("PUT", "/api/labels", Object.fromEntries(entries));
+    labelsDialog.close();
     await poll();
   } catch (failure) {
     error.textContent = failure instanceof Error ? failure.message : "The change failed.";
@@ -305,6 +338,17 @@ byId("open-repositories").addEventListener("click", () => {
   void loadAvailable();
 });
 byId("close-repositories").addEventListener("click", () => dialog.close());
+byId("open-labels").addEventListener("click", () => {
+  if (!labels) return;
+  byId("labels-error").textContent = "";
+  for (const name of labelNames) labelInputs[name].value = labels[name];
+  labelsDialog.showModal();
+});
+byId("close-labels").addEventListener("click", () => labelsDialog.close());
+byId<HTMLFormElement>("labels-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  void saveLabels();
+});
 byId<HTMLFormElement>("add-form").addEventListener("submit", (event) => {
   event.preventDefault();
   void change("POST", "/api/repositories", { repository: repositoryInput.value });

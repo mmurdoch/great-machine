@@ -27,6 +27,7 @@
           <button type="button" data-days="90" aria-pressed="false">90 days</button>
         </div>
         <button type="button" id="open-repositories" aria-haspopup="dialog">Repositories...</button>
+        <button type="button" id="open-labels" aria-haspopup="dialog" aria-disabled="true">Labels...</button>
       </div>
     </div>
     <p id="status" class="status" role="status" hidden></p>
@@ -77,6 +78,24 @@
       placeholder="Search">
     <p id="available-note"></p>
     <ul id="available" tabindex="-1"></ul>
+  </dialog>
+
+  <dialog id="labels" aria-labelledby="labels-title">
+    <div class="section-title">
+      <h2 id="labels-title">Labels</h2>
+      <button type="button" id="close-labels">Close</button>
+    </div>
+    <h3>GitHub issue labels</h3>
+    <form id="labels-form" class="labels-form">
+      <label for="label-needs-human">Needs Human Attention</label>
+      <input id="label-needs-human" required maxlength="50" autocomplete="off">
+      <label for="label-in-progress">In Progress</label>
+      <input id="label-in-progress" required maxlength="50" autocomplete="off">
+      <label for="label-available">Available</label>
+      <input id="label-available" required maxlength="50" autocomplete="off">
+      <button type="submit" class="primary">Save</button>
+    </form>
+    <p id="labels-error" class="error" role="alert"></p>
   </dialog>
 </body>
 </html>
