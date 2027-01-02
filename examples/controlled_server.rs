@@ -71,7 +71,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     let port = listener.local_addr()?.port();
-    let frontend = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("dist");
+    let frontend = web::frontend_directory()?;
     let router = web::router(engine.clone(), frontend, port);
     println!(
         "{}",

@@ -49,7 +49,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         Config::default(),
     )?);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
-    let frontend = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("dist");
+    let frontend = web::frontend_directory()?;
     let router = web::router(engine.clone(), frontend, port);
     println!("Great Machine is running at http://127.0.0.1:{port}/  (Ctrl+C to stop)");
     tokio::spawn(engine.run());

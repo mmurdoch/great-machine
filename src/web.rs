@@ -14,6 +14,18 @@ use serde_json::json;
 
 use crate::engine::{Engine, EngineError};
 
+pub fn frontend_directory() -> std::io::Result<PathBuf> {
+    let directory = std::env::current_dir()?.join("dist");
+    let entry = directory.join("index.html");
+    if !entry.try_exists()? {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "Frontend files are missing. Run `npm run build:web`.",
+        ));
+    }
+    Ok(directory)
+}
+
 #[derive(Clone)]
 struct App {
     engine: Arc<Engine>,
